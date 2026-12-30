@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chèn watermark cho điện thoại</title>
+<meta name="claude:search" content="Công cụ chèn watermark bằng chữ hoặc logo lên ảnh. Chọn ảnh, chỉnh vị trí, độ mờ, kích thước, góc xoay hoặc lặp kín ảnh, rồi tải ảnh PNG về.">
+<style>
+:root{--bg:#e9eef0;--card:#fff;--ink:#14232b;--line:#b9c7cd;--acc:#1d4ed8;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10191d;--card:#1a262c;--ink:#e6eef1;--line:#3a4c55;--acc:#8aa9ff;--on:#0c1530;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10191d;--card:#1a262c;--ink:#e6eef1;--line:#3a4c55;--acc:#8aa9ff;--on:#0c1530;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:960px;margin:auto;padding:16px;display:grid;gap:16px}
+h1{grid-column:1/-1;margin:0;font-size:1.6rem}
+@media(min-width:760px){main{grid-template-columns:1fr 320px;align-items:start}}
+.stage,.panel{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+canvas{display:block;max-width:100%;max-height:70vh;margin:auto}
+label{display:grid;gap:4px;margin-bottom:12px}
+input,select,button{font:inherit;color:inherit;accent-color:var(--acc);width:100%}
+input[type=text],select{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px}
+input[type=color]{height:36px}
+button{background:var(--acc);color:var(--on);border:0;border-radius:6px;padding:12px;font-weight:600}
+button:disabled{opacity:.45}
+</style>
+</head>
+<body>
+<main>
+<h1>Chèn watermark cho điện thoại</h1>
+<div class="stage"><canvas id="cv"></canvas></div>
+<div class="panel">
+<label>Ảnh cần đóng dấu (chọn được nhiều ảnh) <input type="file" id="img" accept="image/*" multiple></label>
+<label>Xem trước ảnh <select id="pick" disabled></select></label>
+<label>Chữ watermark <input type="text" id="text" value="© Tên của bạn"></label>
+<label>Logo (nếu có, sẽ thay cho chữ) <input type="file" id="logo" accept="image/*"></label>
+<label>Màu chữ <input type="color" id="color" value="#ffffff"></label>
+<label>Tự động theo mục đích <select id="goal">
+<option value="">Tùy chỉnh thủ công</option><option value="auto,25,80,0">Đăng mạng (góc thoáng)</option><option value="c,70,40,-30">Gửi khách duyệt (chéo giữa)</option><option value="tile,20,25,-30">Chống lấy cắp (lặp kín)</option></select></label>
+<label>Vị trí <select id="pos">
+<option value="auto">Tự động (một góc cho cả bộ)</option><option value="br">Góc dưới phải</option><option value="bl">Góc dưới trái</option><option value="tr">Góc trên phải</option><option value="tl">Góc trên trái</option><option value="c">Chính giữa</option><option value="tile">Lặp kín ảnh</option></select></label>
+<label>Kích thước <input type="range" id="size" min="5" max="80" value="30"></label>
+<label>Độ đậm <input type="range" id="alpha" min="5" max="100" value="60"></label>
+<label>Góc xoay <input type="range" id="rot" min="-90" max="90" value="0"></label>
+<label>Mẫu watermark đã lưu <select id="saved"></select></label>
+<div style="display:flex;gap:8px;margin-bottom:12px"><button type="button" id="keep">Lưu mẫu này</button><button type="button" id="drop">Xóa mẫu đang chọn</button></div>
+<label>Tên studio <input type="text" id="studio" placeholder="VD: Studio Hoa Mai"></label>
+<label>Tên bộ ảnh <input type="text" id="album" list="albums" placeholder="VD: Ảnh cưới Lan và Nam"><datalist id="albums"><option value="Ảnh cưới"><option value="Ảnh kỷ yếu"><option value="Ảnh gia đình"><option value="Ảnh sự kiện"></datalist></label>
+<p id="sample"></p>
+<button type="button" id="where">Chọn nơi lưu</button>
+<p id="dest">Chưa chọn thư mục.</p>
+<button type="button" id="share" style="margin-bottom:12px">Lưu cả bộ ảnh (điện thoại)</button>
+<button type="button" id="mkzip" style="margin-bottom:12px">Tải 1 file ZIP</button>
+<button id="save" disabled>Tải từng ảnh JPEG</button>
+<p id="msg" role="status">Ảnh được xử lý ngay trên máy bạn.</p>
+</div>
+</main>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),x=cv.getContext('2d');
+let photo=null,logo=null,files=[],busy=false;
+let thumbs=[],corner=null;
+const probe=document.createElement('canvas');probe.width=48;probe.height=24;
+const pg=probe.getContext('2d',{willReadFrequently:true});
+function stats(src,u,v,fw,fh){
+  pg.clearRect(0,0,48,24);pg.drawImage(src,u*src.width,v*src.height,fw*src.width,fh*src.height,0,0,48,24);
+  const d=pg.getImageData(0,0,48,24).data,l=[];
+  for(let i=0;i<d.length;i+=4)l.push(.299*d[i]+.587*d[i+1]+.114*d[i+2]);
+  const mean=l.reduce((a,b)=>a+b,0)/l.length;
+  return {mean,dev:Math.sqrt(l.reduce((a,b)=>a+(b-mean)**2,0)/l.length)};
+}
+function draw(full=false){
+  const k=photo&&!full?Math.min(1,1600/Math.max(photo.naturalWidth,photo.naturalHeight)):1;
+  cv.width=photo?Math.max(1,Math.round(photo.naturalWidth*k)):1200;cv.height=photo?Math.max(1,Math.round(photo.naturalHeight*k)):800;
+  const W=cv.width,H=cv.height;
+  if(photo){x.fillStyle='#fff';x.fillRect(0,0,W,H);x.drawImage(photo,0,0,W,H)}
+  else{x.fillStyle='#5b7c8a';x.fillRect(0,0,W,H);x.fillStyle='#fff';x.font='48px system-ui';x.textAlign='center';x.fillText('Chọn ảnh để bắt đầu',W/2,H/3)}
+  const t=$('text').value;
+  if(!logo&&!t)return;
+  let w=($('pos').value==='auto'?Math.min(W,H*1.5):W)*$('size').value/100,h,f;
+  const ink=$('color').value;
+  if(logo)h=w*logo.naturalHeight/logo.naturalWidth;
+  else{x.font='bold 100px system-ui';f=100*w/x.measureText(t).width;f=Math.min(f,H/4);x.font=`bold ${f}px system-ui`;w=x.measureText(t).width;h=f}
+  const a=$('rot').value*Math.PI/180;
+  function stamp(cx,cy){
+    x.save();x.translate(cx,cy);x.rotate(a);x.globalAlpha=$('alpha').value/100;
+    if(logo)x.drawImage(logo,-w/2,-h/2,w,h);
+    else{x.fillStyle=ink;x.textAlign='center';x.textBaseline='middle';x.fillText(t,0,0)}
+    x.restore();
+  }
+  const p=$('pos').value,m=Math.min(W,H)*.05;
+  const bw=Math.abs(w*Math.cos(a))+Math.abs(h*Math.sin(a)),bh=Math.abs(w*Math.sin(a))+Math.abs(h*Math.cos(a));
+  if(p==='auto'){
+    const fw=bw/W,fh=bh/H,mx=m/W,my=m/H;
+    const at=k=>[k%2?mx:1-mx-fw,k<2?1-my-fh:my];
+    if(corner===null){
+      const set=thumbs.length?thumbs:[cv],sum=[0,0,0,0];
+      for(const t of set)for(let k=0;k<4;k++){const [u,v]=at(k);sum[k]+=stats(t,u,v,fw,fh).dev}
+      corner=sum.indexOf(Math.min(...sum));
+    }
+    const [u,v]=at(corner);
+    stamp((u+fw/2)*W,(v+fh/2)*H);
+  }else if(p==='tile'){
+    const sx=Math.max(bw*1.4,W/12),sy=Math.max(bh*2,H/12);
+    for(let j=0,y=0;y<H+sy;y+=sy,j++)for(let i=(j%2)*sx/2;i<W+sx;i+=sx)stamp(i,y);
+  }else if(p==='c')stamp(W/2,H/2);
+  else stamp(p[1]==='l'?m+bw/2:W-m-bw/2,p[0]==='t'?m+bh/2:H-m-bh/2);
+}
+const read=file=>new Promise((ok,no)=>{
+  const url=URL.createObjectURL(file),im=new Image();
+  im.onload=()=>{URL.revokeObjectURL(url);ok(im)};
+  im.onerror=()=>{URL.revokeObjectURL(url);no()};
+  im.src=url;
+});
+const say=s=>$('msg').textContent=s;
+const fileName=n=>`${baseName()}_${String(n+1).padStart(Math.max(3,String(files.length).length),'0')}.jpg`;
+async function render(n){
+  photo=await read(files[n]);draw(true);
+  const b=await new Promise(r=>cv.toBlob(r,'image/jpeg',.92));
+  if(!b)throw 0;
+  return b;
+}
+const ready=()=>$('save').disabled=busy||!files.length;
+async function preview(){
+  const f=files[$('pick').value];
+  try{const i=f?await read(f):null;if(f===files[$('pick').value]){photo=i;draw()}}
+  catch(e){photo=null;draw();say('Không đọc được '+f.name)}
+}
+$('img').onchange=e=>{
+  files=[...e.target.files];
+  $('pick').replaceChildren(...files.map((f,i)=>new Option(f.name,i)));
+  $('pick').disabled=!files.length;
+  say('Đã chọn '+files.length+' ảnh.');ready();preview();
+};
+$('pick').onchange=preview;
+$('logo').onchange=async e=>{const f=e.target.files[0];try{logo=f?await read(f):null;draw()}catch(x){say('Không đọc được logo này.')}};
+let frame=0;
+const redraw=()=>{frame||=requestAnimationFrame(()=>{frame=0;draw()})};
+['text','color','pos','size','alpha','rot'].forEach(id=>$(id).oninput=redraw);
+const lock=on=>{busy=on;document.querySelectorAll('input,select,button').forEach(el=>el.disabled=on);if(!on)$('pick').disabled=!files.length;ready()};
+$('save').onclick=async()=>{
+  let dir=null;
+  if(window.showDirectoryPicker){
+    if(!destination&&!await pickFolder())return;
+    try{dir=await freeDir(destination)}
+    catch(e){destination=null;$('dest').textContent='Chưa chọn thư mục.';say('Không ghi được vào thư mục này. Hãy chọn lại nơi lưu.');return}
+  }
+  lock(true);
+  const bad=[];
+  for(let n=0;n<files.length;n++){
+    const f=files[n];
+    say(`Đang xử lý ${n+1}/${files.length}…`);
+    try{
+      const b=await render(n),name=fileName(n);
+      if(dir){const w=await(await dir.getFileHandle(name,{create:true})).createWritable();await w.write(b);await w.close()}
+      else{const l=document.createElement('a'),u=URL.createObjectURL(b);l.href=u;l.download=name;l.click();setTimeout(()=>URL.revokeObjectURL(u),60000);await new Promise(r=>setTimeout(r,600))}
+    }catch(e){bad.push(f.name)}
+  }
+  say(`Đã xử lý ${files.length-bad.length}/${files.length} ảnh.`+(bad.length?' Lỗi: '+bad.join(', '):''));
+  lock(false);await preview();
+};
+const KEY='wm-presets',IDS=['text','color','pos','size','alpha','rot'];
+let list=[];
+try{list=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+const store=()=>{try{localStorage.setItem(KEY,JSON.stringify(list));return true}catch(e){return false}};
+function show(sel=''){
+  $('saved').replaceChildren(new Option(list.length?'Chọn mẫu…':'Chưa có mẫu nào',''),...list.map((m,i)=>new Option(m.name,i)));
+  $('saved').value=sel;
+}
+$('keep').onclick=()=>{
+  let data=null;
+  if(logo){
+    const c=document.createElement('canvas'),k=Math.min(1,800/Math.max(logo.naturalWidth,logo.naturalHeight));
+    c.width=Math.max(1,logo.naturalWidth*k);c.height=Math.max(1,logo.naturalHeight*k);
+    c.getContext('2d').drawImage(logo,0,0,c.width,c.height);data=c.toDataURL('image/png');
+  }
+  const m={name:`${list.length+1}. ${data?'Logo':$('text').value||'Trống'} (${$('pos').selectedOptions[0].text})`,logo:data};
+  IDS.forEach(id=>m[id]=$(id).value);
+  list.push(m);
+  if(store()){show(list.length-1);say('Đã lưu mẫu.')}
+  else{list.pop();say('Không lưu được, có thể bộ nhớ trình duyệt đã đầy.')}
+};
+$('saved').onchange=async()=>{
+  const m=list[$('saved').value];if(!m)return;
+  IDS.forEach(id=>$(id).value=m[id]);
+  $('logo').value='';
+  try{logo=m.logo?await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=m.logo}):null}catch(e){logo=null}
+  draw();
+};
+$('drop').onclick=()=>{
+  if($('saved').value==='')return say('Hãy chọn một mẫu để xóa.');
+  list.splice($('saved').value,1);store();show();say('Đã xóa mẫu.');
+};
+show();
+['input','change'].forEach(ev=>document.querySelector('.panel').addEventListener(ev,e=>{if(e.target.id!=='pick')corner=null},true));
+$('img').addEventListener('change',async()=>{
+  lock(true);thumbs=[];
+  for(let n=0;n<files.length;n++){
+    say(`Đang phân tích ${n+1}/${files.length}…`);
+    try{
+      const i=await read(files[n]),k=Math.min(1,240/Math.max(i.naturalWidth,i.naturalHeight)),c=document.createElement('canvas');
+      c.width=Math.max(1,i.naturalWidth*k);c.height=Math.max(1,i.naturalHeight*k);
+      c.getContext('2d').drawImage(i,0,0,c.width,c.height);thumbs.push(c);
+    }catch(e){}
+  }
+  corner=null;lock(false);say(`Đã chọn ${files.length} ảnh.`);draw();
+});
+$('goal').onchange=()=>{
+  if(!$('goal').value)return;
+  const v=$('goal').value.split(',');
+  ['pos','size','alpha','rot'].forEach((id,i)=>$(id).value=v[i]);
+  corner=null;draw();
+};
+['pos','size','alpha','rot','saved'].forEach(id=>$(id).addEventListener('input',()=>$('goal').value=''));
+const clean=t=>t.replace(/[\\/:*?"<>|\u0000-\u001f]/g,' ').replace(/\s+/g,' ').replace(/^[. ]+|[. ]+$/g,'').slice(0,60);
+const baseName=()=>clean($('studio').value)||'watermark';
+const folderName=()=>clean($('album').value)||baseName();
+async function freeDir(root){
+  for(let i=1;;i++){
+    const name=i===1?folderName():`${folderName()} (${i})`;
+    try{await root.getDirectoryHandle(name)}
+    catch(e){if(e.name==='NotFoundError')return root.getDirectoryHandle(name,{create:true});if(e.name!=='TypeMismatchError')throw e}
+  }
+}
+const sample=()=>$('sample').textContent=window.showDirectoryPicker?`Thư mục: ${folderName()}. Tên ảnh: ${baseName()}_001.jpg`:`Tên ảnh: ${baseName()}_001.jpg`;
+try{$('studio').value=localStorage.getItem('wm-studio')||''}catch(e){}
+$('studio').oninput=()=>{try{localStorage.setItem('wm-studio',$('studio').value)}catch(e){}sample()};
+$('album').oninput=sample;
+sample();
+let destination=null;
+async function pickFolder(){
+  try{destination=await showDirectoryPicker({mode:'readwrite'});$('dest').textContent='Lưu vào thư mục: '+destination.name;return true}
+  catch(e){if(e.name!=='AbortError')say('Không mở được thư mục này. Hãy chọn thư mục khác.');return false}
+}
+$('where').onclick=pickFolder;
+if(!window.showDirectoryPicker){$('where').hidden=true;$('dest').textContent='Trình duyệt này không cho chọn thư mục, ảnh sẽ vào mục Tải xuống.'}
+let next=0,batch=null;
+const resetShare=()=>{next=0;batch=null;$('share').textContent='Lưu cả bộ ảnh (điện thoại)'};
+['input','change'].forEach(ev=>document.querySelector('.panel').addEventListener(ev,resetShare,true));
+$('share').onclick=async()=>{
+  if(!files.length)return say('Hãy chọn ảnh trước.');
+  if(!navigator.canShare||!navigator.canShare({files:[new File(['x'],'a.jpg',{type:'image/jpeg'})]}))return say('Nơi bạn đang mở trang không hỗ trợ chia sẻ ảnh. Hãy mở trang bằng Safari.');
+  if(batch){
+    try{await navigator.share({files:batch.items})}
+    catch(e){return say(e.name==='AbortError'?'Bạn đã đóng bảng chia sẻ. Bấm lại để lưu.':'Không mở được bảng chia sẻ.')}
+    next=batch.end;batch=null;
+    $('share').textContent=next<files.length?'Chuẩn bị đợt tiếp theo':'Lưu cả bộ ảnh (điện thoại)';
+    say(`Đã chuyển ${next}/${files.length} ảnh sang bảng chia sẻ.`);
+    if(next>=files.length)next=0;
+    return;
+  }
+  lock(true);
+  const items=[],end=files.length;
+  try{
+    for(let n=next;n<end;n++){
+      say(`Đang chuẩn bị ${n+1}/${files.length}…`);
+      items.push(new File([await render(n)],fileName(n),{type:'image/jpeg'}));
+    }
+    batch={items,end};$('share').textContent=`Bấm để lưu ${items.length} ảnh`;say('Đã sẵn sàng.');
+  }catch(e){say('Không xử lý được một ảnh trong đợt này.')}
+  lock(false);await preview();
+};
+function download(blob,name){
+  const l=document.createElement('a'),u=URL.createObjectURL(blob);
+  l.href=u;l.download=name;document.body.append(l);l.click();l.remove();
+  setTimeout(()=>URL.revokeObjectURL(u),60000);
+}
+async function bundle(){
+  if(!files.length)return say('Hãy chọn ảnh trước.');
+  if(!window.JSZip)return say('Chưa tải được phần tạo file. Hãy kiểm tra mạng rồi mở lại trang.');
+  lock(true);
+  const zip=new JSZip(),folder=zip.folder(folderName()),bad=[];
+  try{
+    for(let n=0;n<files.length;n++){
+      say(`Đang xử lý ${n+1}/${files.length}…`);
+      try{folder.file(fileName(n),await render(n))}catch(e){bad.push(files[n].name)}
+    }
+    if(bad.length===files.length)throw 0;
+    say('Đang tạo file…');
+    const name=`${folderName()}.zip`;
+    download(await zip.generateAsync({type:'blob',compression:'STORE'}),name);
+    say(`Đã gửi lệnh tải ${name}.`+(bad.length?' Ảnh lỗi: '+bad.join(', '):''));
+  }catch(e){say('Không tạo được file. Hãy thử ít ảnh hơn.')}
+  lock(false);await preview();
+}
+$('mkzip').onclick=bundle;
+draw();
+</script>
+</body>
+</html>
